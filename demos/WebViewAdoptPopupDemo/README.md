@@ -31,6 +31,13 @@ and launches the demo.
     adopted tab (not a GET). The echoed `"User-Agent"` header reflects any
     custom UA you set.
   - **window.open → popup** and the **target=_blank** link also open as tabs.
+  - **The reported size** (Canvas 18 Op 10.4, the "Adoptable size is the
+    request" safeguard). Every popup logs a `[demo] popupDisposition WxH url`
+    line and, when adopted, a `[demo] popupAdoptable   WxH url` line. Click
+    the **target=_blank** link: both lines show `-1x-1` (the page asked for
+    no size). Click **window.open → popup**: both show `520x640`. An
+    adoptable line of `500x650` for the link means the native code reported
+    the hidden child's frame instead of the request.
   - No native popup window appears at any point.
   - **Teardown of an adopted tab** (Canvas 18 Op 10.3). Select an adopted
     tab and click **Close tab**: the tab is removed and its

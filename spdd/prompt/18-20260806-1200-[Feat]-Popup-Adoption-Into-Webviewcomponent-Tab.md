@@ -675,6 +675,16 @@ Files: `demos/WebViewAdoptPopupDemo/…` (or a mode on
    running with `NSZombieEnabled=YES` so a remaining over-release faults at
    once. These steps verify the "An engine owns every object it releases"
    and "An adopted child is freed exactly once" safeguards on macOS.
+4. **The reported size is visible (amended 2026-12-03).** The demo's
+   handler logs one console line at each phase, in every mode:
+   `[demo] popupDisposition <width>x<height> <targetUrl>` from
+   `popupDisposition` and `[demo] popupAdoptable   <width>x<height>
+   <targetUrl>` from `popupAdoptable`, the sizes as
+   `WebViewPopupEvent.width()/height()` report them. The demo README's
+   checklist gains the step that verifies the "Adoptable size is the
+   request" safeguard: in Adopt mode, the `target=_blank` link logs
+   `-1x-1` at both phases and the sized `window.open` button logs
+   `520x640` at both.
 
 ### 11. README + Tests
 Files: `README.md`, `test/ca/weblite/webview/PopupDispatcherTest.java`
