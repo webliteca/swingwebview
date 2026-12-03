@@ -7311,8 +7311,11 @@ static id impl_create_web_view(id self, SEL, id webView, id configuration,
     // Notify the opener's PopupDispatcher (async).  Both notify helpers attach
     // their own worker thread and do not use `env`.
     if (adopt) {
+        // Canvas 18 safeguard "Adoptable size is the request": report what the
+        // page asked for (-1 when unspecified), as onPopupDisposition got it
+        // and as Linux and Windows do -- never the hidden child's W x H frame.
         fire_popup_notify_adoptable(jvm, cb, child_e->popup_id, target, "",
-                                    gesture, W, H, page);
+                                    gesture, req_w, req_h, page);
     } else {
         fire_popup_notify_opened(jvm, cb, child_e->popup_id, target, "",
                                  gesture, W, H, page);

@@ -123,11 +123,18 @@ public final class WebViewAdoptPopupDemo {
             // Native UI thread, synchronous, off the EDT.
             @Override public PopupDisposition popupDisposition(
                     WebViewPopupEvent e) {
+                // Canvas 18 Op 10.4: the size as each phase reports it.
+                System.out.println("[demo] popupDisposition " + e.width()
+                    + "x" + e.height() + " " + e.targetUrl());
                 return mode;
             }
             // EDT: host the retained child in a new tab.
             @Override public void popupAdoptable(WebViewPopupEvent e,
                                                  long popupId) {
+                // Canvas 18 Op 10.4 / "Adoptable size is the request": the
+                // same size popupDisposition logged (-1x-1 when none asked).
+                System.out.println("[demo] popupAdoptable   " + e.width()
+                    + "x" + e.height() + " " + e.targetUrl());
                 WebViewComponent tab = WebViewComponent.adoptPopup(popupId);
                 addTab(tabs, "popup", tab);
             }
