@@ -592,7 +592,11 @@ File: `src_c/webview_embed.cpp` (Cocoa)
      controller**, exactly as `cocoa_create_engine` does for a normal
      engine, so the child's bridge messages route to the child engine's
      bindings and never the opener's; put in `g_retained_popups`; fire
-     `onPopupAdoptable(popup_id, …)` async; **do not** create an
+     `onPopupAdoptable(popup_id, …)` async, with the **page's requested
+     width and height** — the same values passed to `onPopupDisposition`,
+     `-1` when the page asked for none — never the child's frame size
+     (500×650 by default; see the "Adoptable size is the request"
+     safeguard); **do not** create an
      `NSWindow`; return `child`. (`NATIVE_WINDOW` is engine-owned and
      unbridged, so its controller is left as WebKit provided it.)
 3. `cocoa_adopt_popup(Engine* parentEngine, jlong popupId)`: look up
@@ -812,6 +816,19 @@ Files: `README.md`, `test/ca/weblite/webview/PopupDispatcherTest.java`
   validation required** (the Linux CI sandbox has no macOS toolchain):
   confirm `window.opener` and the POST still reach the adopted child
   after the controller swap.
+- **Adoptable size is the request (amended 2026-12-03).** On every
+  platform, `onPopupAdoptable`'s width and height are what the page
+  asked for (`-1` when unspecified), exactly as `onPopupDisposition`
+  received them, so `WebViewPopupEvent.width()/height()` hold the
+  same request at both phases. The frame the native code makes the
+  hidden child (500×650 when none was asked) never reaches Java at
+  adoption: consumers read "unsized" as a plain new-tab link, and a
+  frame-sized report made every macOS adoption look like a sized
+  sign-in popup (agentic-app-framework Canvas 730 D5 works around it).
+  Linux and Windows already report the request; macOS's
+  `impl_create_web_view` reported `W`/`H` until this amendment. The
+  `NATIVE_WINDOW` branch's `onPopupOpened` is unchanged by this
+  safeguard.
 - **`popupId` correlation is best-effort on close.** `popupClosed`
   tolerates a missing map entry; a close racing adoption never NPEs.
 - **Disposed dispatcher is inert.** After `disposeAll()`, the
