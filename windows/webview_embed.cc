@@ -204,6 +204,129 @@ static std::wstring resolve_webview2_user_data_folder(DWORD *error) {
     return {};
 }
 
+// ---------------------------------------------------------------------------
+// Canvas 39 D9, D10: the throwaway user data folder of an ephemeral engine.
+// ---------------------------------------------------------------------------
+
+static const wchar_t kEphemeralPrefix[] = L"swingwebview-ephemeral-";
+
+// Recursively delete `path`.  True when the root no longer exists.  C++11, so
+// no std::filesystem: FindFirstFileW / DeleteFileW / RemoveDirectoryW.
+static bool win_delete_tree(const std::wstring &path) {
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return true;
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((path + L"\\*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                std::wstring name = fd.cFileName;
+                if (name == L"." || name == L"..") continue;
+                std::wstring child = path + L"\\" + name;
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                    !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                    win_delete_tree(child);
+                } else {
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) {
+                        SetFileAttributesW(child.c_str(),
+                            fd.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
+                    }
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                        RemoveDirectoryW(child.c_str());   // reparse point
+                    } else {
+                        DeleteFileW(child.c_str());
+                    }
+                }
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        RemoveDirectoryW(path.c_str());
+    } else {
+        DeleteFileW(path.c_str());
+    }
+    return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
+}
+
+// Owned by the engine and shared with its retained / adopted popups (D10).
+// The last owner gone, a detached thread deletes the folder, retrying while
+// the browser process (which exits asynchronously after Close(), with no exit
+// event in SDK 0.8.355) still holds its files.
+struct EphemeralFolder {
+    std::wstring path;
+    ~EphemeralFolder() {
+        if (path.empty()) return;
+        std::wstring p = path;
+        std::thread([p] {
+            for (int i = 0; i < 40; ++i) {
+                if (win_delete_tree(p)) return;
+                Sleep(250);
+            }
+            WV_LOG("Could not delete ephemeral user data folder; "
+                   "it will be swept at the next start");
+        }).detach();
+    }
+};
+
+static std::wstring win_temp_dir() {
+    std::vector<wchar_t> buf(32768);
+    DWORD n = GetTempPathW(static_cast<DWORD>(buf.size()), buf.data());
+    if (n == 0 || n >= buf.size()) return {};
+    std::wstring dir(buf.data(), n);
+    if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
+    return dir;
+}
+
+// D10: delete every leftover folder whose owning process is gone (a crash or
+// a kill skipped the destructor above).  Folders of live processes are kept.
+static void win_sweep_ephemeral_folders() {
+    std::wstring tmp = win_temp_dir();
+    if (tmp.empty()) return;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((tmp + kEphemeralPrefix + L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    const size_t plen = wcslen(kEphemeralPrefix);
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        std::wstring name = fd.cFileName;
+        if (name.size() <= plen) continue;
+        DWORD pid = static_cast<DWORD>(wcstoul(name.c_str() + plen, nullptr, 10));
+        if (pid == 0) continue;
+        if (pid == GetCurrentProcessId()) continue;
+        HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (proc) {
+            CloseHandle(proc);
+            continue;
+        }
+        win_delete_tree(tmp + name);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// D9: a fresh, uniquely named folder under %TEMP%, or null when it cannot be
+// created -- the caller then fails creation rather than share (D2).
+// WEBVIEW2_USER_DATA_FOLDER is deliberately ignored.
+static std::shared_ptr<EphemeralFolder> win_make_ephemeral_folder() {
+    static std::once_flag sweep_once;
+    std::call_once(sweep_once, win_sweep_ephemeral_folders);
+    static std::atomic<unsigned long> seq{0};
+    std::wstring tmp = win_temp_dir();
+    if (tmp.empty()) return nullptr;
+    wchar_t name[128]{};
+    swprintf_s(name, _countof(name), L"%ls%lu-%lu-%llu", kEphemeralPrefix,
+               static_cast<unsigned long>(GetCurrentProcessId()),
+               static_cast<unsigned long>(++seq),
+               static_cast<unsigned long long>(GetTickCount64()));
+    std::wstring path = tmp + name;
+    if (!CreateDirectoryW(path.c_str(), nullptr)) {
+        WV_LOG("Could not create an ephemeral user data folder: "
+               "GetLastError=%lu", GetLastError());
+        return nullptr;
+    }
+    auto f = std::make_shared<EphemeralFolder>();
+    f->path = path;
+    return f;
+}
+
 struct JawtLock {
     JAWT awt{};
     JAWT_DrawingSurface *ds = nullptr;
@@ -393,6 +516,9 @@ struct Engine {
     // ON-DEVICE-VALIDATION-REQUIRED: shared-worker-thread lifecycle (opener
     // outliving / being disposed before the adopted child).
     bool shared_thread = false;
+    // Canvas 39 D9, D10: the throwaway user data folder of an ephemeral
+    // engine (shared with its retained / adopted popups); null otherwise.
+    std::shared_ptr<EphemeralFolder> ephemeral;
 
     // Canvas 21 (popup UA inheritance).  The last NON-empty custom User-Agent
     // passed to webview_embed_set_user_agent, tracked so the
@@ -2014,6 +2140,9 @@ struct RetainedPopup {
     ICoreWebView2Controller *controller = nullptr;  // AddRef'd
     ICoreWebView2 *webview = nullptr;               // AddRef'd
     ICoreWebView2Environment *environment = nullptr;// AddRef'd (opener's)
+    // Canvas 39 D10: the opener's ephemeral folder, kept alive until adoption
+    // or discard.
+    std::shared_ptr<EphemeralFolder> ephemeral;
     HWND holder = nullptr;                           // hidden top-level HWND
     JavaVM *jvm = nullptr;
     jlong popup_id = 0;
@@ -3588,6 +3717,7 @@ public:
                     rp->worker_thread_id = e->thread_id;
                     rp->environment = e->environment;
                     rp->environment->AddRef();
+                    rp->ephemeral = e->ephemeral;   // Canvas 39 D10
                     rp->popup_id = (jlong)(LONG_PTR)rp;
 
                     auto *ctrl_handler = new ControllerHandler(
@@ -4168,8 +4298,11 @@ static void engine_thread(Engine *e, HWND /*parent*/, int width, int height,
             }
         });
     DWORD user_data_error = ERROR_SUCCESS;
-    std::wstring user_data_folder =
-        resolve_webview2_user_data_folder(&user_data_error);
+    // Canvas 39 D9: an ephemeral engine uses its own throwaway folder, never
+    // the shared one (nor WEBVIEW2_USER_DATA_FOLDER).
+    std::wstring user_data_folder = e->ephemeral
+        ? e->ephemeral->path
+        : resolve_webview2_user_data_folder(&user_data_error);
     if (user_data_folder.empty()) {
         WV_LOG("Could not create a writable WebView2 user data folder: "
                "GetLastError=%lu; falling back to the WebView2 default",
@@ -4245,7 +4378,8 @@ static bool dispatch_to_thread(Engine *e, DispatchFn fn) {
     return true;
 }
 
-static Engine *create_engine(JNIEnv *env, jobject component, int debug) {
+static Engine *create_engine(JNIEnv *env, jobject component, int debug,
+                             int flags = 0) {
     JawtLock lock(env, component);
     if (!lock.ok || !lock.dsi->platformInfo) {
         WV_LOG("JAWT lock failed (ok=%d dsi=%p)",
@@ -4266,9 +4400,16 @@ static Engine *create_engine(JNIEnv *env, jobject component, int debug) {
     if (width <= 0) width = 1;
     if (height <= 0) height = 1;
 
+    // Canvas 39 D9: the throwaway folder first; no folder, no engine (D2).
+    std::shared_ptr<EphemeralFolder> ephemeral;
+    if (flags & 1) {
+        ephemeral = win_make_ephemeral_folder();
+        if (!ephemeral) return nullptr;
+    }
     auto *e = new Engine();
     e->parent = parent;
     e->debug = debug != 0;
+    e->ephemeral = ephemeral;
     env->GetJavaVM(&e->jvm);
     // Canvas 37 D9, D11: the content-rule slot and cosmetic-script state.
     e->cr_slot = std::make_shared<CrSlot>();
@@ -4523,6 +4664,9 @@ static void destroy_engine(Engine *e) {
         }
         e->bindings.clear();
     }
+    // Canvas 39 D10: drop this engine's share of the throwaway folder; the
+    // last owner gone, it is deleted once the browser process lets go.
+    e->ephemeral.reset();
     delete e;
 }
 
@@ -4579,6 +4723,7 @@ static Engine *adopt_retained_popup(JNIEnv *env, HWND parent, RetainedPopup *rp,
     e->controller = rp->controller;          // transferred (already AddRef'd)
     e->webview = rp->webview;                // transferred (already AddRef'd)
     e->environment = rp->environment;        // transferred (already AddRef'd)
+    e->ephemeral = rp->ephemeral;            // Canvas 39 D10
     e->popup_callback = rp->popup_callback;  // inherited global refs transferred
     e->dialog_callback = rp->dialog_callback;
     e->parent_hook_tid = acquire_parent_resize_hook(parent);
@@ -4770,6 +4915,9 @@ JNIEXPORT jlong JNICALL Java_ca_weblite_webview_WebViewNative_webview_1embed_1cr
     Engine *e = embed_win::create_engine(env, component, debug);
     return (jlong)e;
 }
+
+
+
 
 JNIEXPORT void JNICALL Java_ca_weblite_webview_WebViewNative_webview_1embed_1destroy
   (JNIEnv *, jclass, jlong wv) {
@@ -5713,6 +5861,26 @@ JNIEXPORT void JNICALL Java_ca_weblite_webview_WebViewNative_webview_1offscreen_
     auto *completion = embed_win::new_cookie_completion(env, callback);
     embed_win::complete_cookie_query(
         completion, "", "Offscreen cookie queries are unsupported on Windows");
+}
+
+// Canvas 39 D3: embed create with flags; flags & 1 = ephemeral (a throwaway
+// user data folder of its own).  0 when that folder cannot be created.
+JNIEXPORT jlong JNICALL Java_ca_weblite_webview_WebViewNative_webview_1embed_1create_1ex
+  (JNIEnv *env, jclass, jobject component, jint debug, jint flags) {
+    embed_win::Engine *e = embed_win::create_engine(env, component, debug, (int)flags);
+    return (jlong)e;
+}
+
+// Canvas 39 D3: no offscreen engine on Windows.
+JNIEXPORT jlong JNICALL Java_ca_weblite_webview_WebViewNative_webview_1offscreen_1create_1ex
+  (JNIEnv *, jclass, jint, jint, jint, jint) {
+    return 0;
+}
+
+// Canvas 39 D4: the heavyweight component can always be ephemeral here.
+JNIEXPORT jboolean JNICALL Java_ca_weblite_webview_WebViewNative_webview_1ephemeral_1available
+  (JNIEnv *, jclass, jint heavyweight) {
+    return heavyweight ? JNI_TRUE : JNI_FALSE;
 }
 
 // Print to PDF — Canvas 29 D10.  Must live inside this `extern "C"` block

@@ -297,6 +297,12 @@ public class WebViewLightweightComponent extends WebViewComponent {
         return true;
     }
 
+    /** Canvas 39 D1. */
+    @Override
+    protected boolean isEngineCreated() {
+        return engine != null;
+    }
+
     @Override
     public void addNotify() {
         super.addNotify();
@@ -316,7 +322,13 @@ public class WebViewLightweightComponent extends WebViewComponent {
             // OffscreenWebView.adopt.
             engine = OffscreenWebView.adopt(w, h, pendingAdoptPopupId, debug);
         } else {
-            engine = OffscreenWebView.create(w, h, debug);
+            // Canvas 39 D2: never fall back to the shared store.
+            if (isEphemeral()
+                    && !ca.weblite.webview.EphemeralData.isAvailable(false)) {
+                throw new IllegalStateException(
+                    ca.weblite.webview.EphemeralData.NOT_AVAILABLE);
+            }
+            engine = OffscreenWebView.create(w, h, debug, isEphemeral());
         }
         if (engine == null) {
             // Unsupported platform or native failure -- leave the

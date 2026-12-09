@@ -310,6 +310,65 @@ public abstract class WebViewComponent extends JComponent {
         return this;
     }
 
+    // ---------------------------------------------------------------------
+    // Ephemeral (private) browser data (Canvas 39).
+    // ---------------------------------------------------------------------
+
+    /** Whether this view gets its own throwaway data store (Canvas 39 D1). */
+    private volatile boolean ephemeral;
+
+    /**
+     * Give this view its own <em>ephemeral</em> browser data store (Canvas
+     * 39): cookies, local and session storage, IndexedDB, the HTTP cache and
+     * service workers are kept in memory only, shared with nothing but the
+     * popups this view opens, and discarded when the view is disposed.  The
+     * password manager never offers or fills in an ephemeral view.
+     *
+     * <p>Must be called before the view is first displayed (D1).  Where the
+     * loaded native library cannot isolate a view of this mode (see
+     * {@link #isEphemeralDataSupported()}), displaying it fails with
+     * {@link ca.weblite.webview.EphemeralData#NOT_AVAILABLE} rather than
+     * falling back to the shared store (D2).
+     *
+     * <p>A popup adopted into this component lives in its opener's store,
+     * whatever this flag says (D7).
+     *
+     * @param e whether the view is ephemeral
+     * @return {@code this} for chaining
+     * @throws IllegalStateException with
+     *         {@link ca.weblite.webview.EphemeralData#TOO_LATE} once the
+     *         engine exists; the view keeps the store it has
+     */
+    public final WebViewComponent setEphemeral(boolean e) {
+        if (isEngineCreated()) {
+            throw new IllegalStateException(ca.weblite.webview.EphemeralData.TOO_LATE);
+        }
+        ephemeral = e;
+        passwordDispatcher.setSuppressed(e);
+        return this;
+    }
+
+    /** @return whether this view was given ephemeral data (Canvas 39). */
+    public final boolean isEphemeral() {
+        return ephemeral;
+    }
+
+    /**
+     * Whether the loaded native library can give a view of this component's
+     * mode an ephemeral store (Canvas 39 D4).  {@code false} on the
+     * heavyweight component on Linux, against a native built before the
+     * feature, or on WebKitGTK older than 2.16.
+     */
+    public final boolean isEphemeralDataSupported() {
+        return ca.weblite.webview.EphemeralData.isAvailable(isHeavyweight());
+    }
+
+    /** Whether the native engine has been created (Canvas 39 D1).  The base
+     *  class has none; both real components override this. */
+    protected boolean isEngineCreated() {
+        return false;
+    }
+
     /** @return the custom User-Agent override, or {@code null} when the
      *  engine default is in force. */
     public String getUserAgent() {
@@ -1483,9 +1542,10 @@ public abstract class WebViewComponent extends JComponent {
         return this;
     }
 
-    /** @return whether the automatic password manager is enabled. */
+    /** @return whether the automatic password manager is enabled.  Always
+     *  {@code false} for an ephemeral view (Canvas 39 D11). */
     public final boolean isPasswordManagerEnabled() {
-        return passwordDispatcher.isEnabled();
+        return !ephemeral && passwordDispatcher.isEnabled();
     }
 
     /**

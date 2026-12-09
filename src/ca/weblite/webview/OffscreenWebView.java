@@ -101,10 +101,26 @@ public class OffscreenWebView {
      * Returns null on unsupported platform or native failure.
      */
     public static OffscreenWebView create(int width, int height, boolean debug) {
+        return create(width, height, debug, false);
+    }
+
+    /**
+     * {@link #create(int, int, boolean)}, optionally with an ephemeral
+     * (private, in-memory) browser data store of its own (Canvas 39 D3).
+     * An ordinary create goes through the original native entry point.
+     * Returns null on unsupported platform or native failure -- for an
+     * ephemeral request, never a view on the shared store.
+     */
+    public static OffscreenWebView create(int width, int height, boolean debug,
+                                          boolean ephemeral) {
         // Canvas 30 D1: freeze the custom-scheme registry before the engine exists.
         WebViewSchemes.freezeForEngine();
-        long p = WebViewNative.webview_offscreen_create(
-            Math.max(1, width), Math.max(1, height), debug ? 1 : 0);
+        long p = ephemeral
+            ? WebViewNative.webview_offscreen_create_ex(
+                Math.max(1, width), Math.max(1, height), debug ? 1 : 0,
+                EphemeralData.flags(true))
+            : WebViewNative.webview_offscreen_create(
+                Math.max(1, width), Math.max(1, height), debug ? 1 : 0);
         if (p == 0L) return null;
         return wrapAndInstallBridges(p);
     }

@@ -145,6 +145,13 @@ native static long jawt_get_window_handle(java.awt.Component c);
 // must be passed to the remaining webview_embed_* methods, or 0 on failure.
 native static long webview_embed_create(java.awt.Component parent, int debug);
 
+// Canvas 39 D3: webview_embed_create with create flags.  flags & 1
+// (EphemeralData.FLAG_EPHEMERAL) gives the engine its own in-memory browser
+// data store (macOS, Windows).  flags 0 is exactly webview_embed_create.
+// Returns 0 when the flag cannot be honoured (Linux heavyweight) -- never a
+// view on the shared store.  Present only in natives built with the feature.
+native static long webview_embed_create_ex(java.awt.Component parent, int debug, int flags);
+
 // Positions and resizes the embedded WebView within its parent.  Coordinates
 // are in the parent's local coordinate space, in pixels.
 native static void webview_embed_set_bounds(long w, int x, int y, int width, int height);
@@ -408,6 +415,11 @@ native static void webview_embed_get_cookies(long w, String url,
 // UnsatisfiedLinkError an older native raises.
 native static boolean webview_pdf_available();
 
+// Canvas 39 D4: whether this native can give a view of the given mode
+// (heavyweight != 0) an ephemeral store.  EphemeralData.isAvailable absorbs
+// the UnsatisfiedLinkError an older native raises.
+native static boolean webview_ephemeral_available(int heavyweight);
+
 // Canvas 30: custom URL schemes.  webview_scheme_available is present only in
 // natives built with the feature (WebViewSchemes.isSupported() absorbs the
 // UnsatisfiedLinkError an older native raises).  webview_scheme_install hands
@@ -461,6 +473,11 @@ native static void webview_embed_discard_popup(long w, long popupId);
 // Create the offscreen engine with the given initial pixel dimensions.
 // Returns an opaque pointer (jlong) or 0 on unsupported platform / failure.
 native static long webview_offscreen_create(int w, int h, int debug);
+
+// Canvas 39 D3: webview_offscreen_create with create flags (Linux).  flags & 1
+// makes the view ephemeral; 0 when that is unsupported.  Present only in
+// natives built with the feature.
+native static long webview_offscreen_create_ex(int w, int h, int debug, int flags);
 
 // Tear down the offscreen engine.
 native static void webview_offscreen_destroy(long peer);
