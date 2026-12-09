@@ -122,6 +122,15 @@
 #define webkit_user_media_permission_is_for_display_device (::g_wk.fn_webkit_user_media_permission_is_for_display_device)
 #endif
 
+// Ephemeral (private) views (Canvas 39 D5, D6): optional -- test WK_HAS.
+#if WEBKIT_CHECK_VERSION(2, 16, 0)
+#define webkit_web_view_get_type (::g_wk.fn_webkit_web_view_get_type)
+#define webkit_web_view_is_ephemeral (::g_wk.fn_webkit_web_view_is_ephemeral)
+#define webkit_web_view_get_website_data_manager (::g_wk.fn_webkit_web_view_get_website_data_manager)
+#define webkit_website_data_manager_get_cookie_manager (::g_wk.fn_webkit_website_data_manager_get_cookie_manager)
+#define webkit_website_data_manager_clear (::g_wk.fn_webkit_website_data_manager_clear)
+#endif
+
 // Context-menu items (Canvas 36 D9): optional -- test WK_HAS.
 #if WEBKIT_CHECK_VERSION(2, 24, 0)
 #define webkit_user_content_filter_store_new (::g_wk.fn_webkit_user_content_filter_store_new)

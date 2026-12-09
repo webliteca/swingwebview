@@ -856,6 +856,44 @@ this method the future fails with `UnsupportedOperationException`. Run
 `run-{linux,mac}-cookie-demo.sh` or `run-windows-cookie-demo.bat` to check a
 platform (see `demos/WebViewCookieDemo/README.md`).
 
+## Ephemeral (private) views
+
+Give a view its own throwaway browser data, like a private window, per view:
+
+```java
+WebViewComponent research = WebViewComponent.create();
+research.setEphemeral(true);          // before it is first displayed
+frame.add(research);
+research.setUrl("https://example.com/");
+```
+
+Everything a site stores in an ephemeral view (cookies, local and session
+storage, IndexedDB, the HTTP cache, service workers) is kept in memory only. It is
+shared with nothing but the popups that view opens, and discarded when the view is
+disposed. Ordinary views never see it, and it never sees theirs: a site signed in
+to in an ordinary view is not signed in here. Two ephemeral views do not share with
+each other either. `getCookies` and `clearCache` on an ephemeral view act on its own
+store. The password manager never offers or fills in an ephemeral view.
+
+- Call `setEphemeral` before the view is first displayed. Afterwards it throws
+  `IllegalStateException("Ephemeral data must be chosen before the WebView is first displayed.")`.
+- `isEphemeralDataSupported()` says whether this view's mode can be ephemeral with
+  the loaded native library. Where it can't, displaying an ephemeral view fails with
+  `IllegalStateException("Ephemeral browser data is not available in this version of the native library.")`.
+  It never falls back to the shared store.
+- A popup adopted with `WebViewComponent.adoptPopup` lives in its opener's store,
+  whatever the adopting component's own flag says.
+
+Per platform: macOS gives each ephemeral view a fresh non-persistent
+`WKWebsiteDataStore`. Linux (lightweight component only, WebKitGTK 2.16 or later)
+makes the view `is-ephemeral`. Windows gives each ephemeral view its own WebView2
+user data folder under `%TEMP%` (`swingwebview-ephemeral-*`), which means a browser
+process of its own. The folder is deleted once the view and its popups are gone,
+and leftovers from a crashed process are swept at the next start. The heavyweight
+component on Linux does not support ephemeral views. Run
+`run-{linux,mac}-ephemeral-demo.sh` or `run-windows-ephemeral-demo.bat` to check a
+platform (see `demos/WebViewEphemeralDemo/README.md`).
+
 ## Print to PDF
 
 Print the page a component shows to a PDF file, with no print dialog, at the

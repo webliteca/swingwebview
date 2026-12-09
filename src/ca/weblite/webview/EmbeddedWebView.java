@@ -166,6 +166,18 @@ public class EmbeddedWebView {
      * @param debug enables developer tools on supported platforms.
      */
     public static EmbeddedWebView attach(Component parent, boolean debug) {
+        return attach(parent, debug, false);
+    }
+
+    /**
+     * {@link #attach(Component, boolean)}, optionally with an ephemeral
+     * (private, in-memory) browser data store of its own (Canvas 39 D3).
+     * An ordinary attach goes through the original native entry point, so a
+     * native built before Canvas 39 keeps working for it.
+     *
+     * @param ephemeral whether the engine gets its own throwaway data store
+     */
+    public static EmbeddedWebView attach(Component parent, boolean debug, boolean ephemeral) {
         if (parent == null) {
             throw new IllegalArgumentException("parent must not be null");
         }
@@ -176,7 +188,10 @@ public class EmbeddedWebView {
         // Canvas 30 D1: the first engine freezes the custom-scheme registry
         // and installs any schemes before the engine that must see them exists.
         WebViewSchemes.freezeForEngine();
-        long p = WebViewNative.webview_embed_create(parent, debug ? 1 : 0);
+        long p = ephemeral
+            ? WebViewNative.webview_embed_create_ex(parent, debug ? 1 : 0,
+                    EphemeralData.flags(true))
+            : WebViewNative.webview_embed_create(parent, debug ? 1 : 0);
         if (p == 0L) {
             throw new IllegalStateException(
                 "Native webview_embed_create returned 0; could not obtain a " +

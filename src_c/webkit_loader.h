@@ -199,9 +199,21 @@
 #else
 #define WK_OPT_FILTERS(X)
 #endif
+// Ephemeral (private) views (Canvas 39 D5, D6): optional, so a runtime
+// without them (WebKitGTK < 2.16) still loads and reports no support.
+#if WEBKIT_CHECK_VERSION(2, 16, 0)
+#define WK_OPT_EPHEMERAL(X)                                                    \
+  X(webkit_web_view_get_type)                                                 \
+  X(webkit_web_view_is_ephemeral)                                             \
+  X(webkit_web_view_get_website_data_manager)                                 \
+  X(webkit_website_data_manager_get_cookie_manager)                           \
+  X(webkit_website_data_manager_clear)
+#else
+#define WK_OPT_EPHEMERAL(X)
+#endif
 #define WK_WEBKIT_OPT_SYMS(X)                                                  \
   WK_OPT_2_12(X) WK_OPT_2_36(X) WK_OPT_2_40(X) WK_OPT_MEDIA(X) WK_OPT_2_42(X) \
-  WK_OPT_CTXMENU(X) WK_OPT_FILTERS(X)
+  WK_OPT_CTXMENU(X) WK_OPT_FILTERS(X) WK_OPT_EPHEMERAL(X)
 
 // The pointer table. Member types are taken from the real declarations via
 // decltype — unevaluated, so this creates no link-time dependency on the

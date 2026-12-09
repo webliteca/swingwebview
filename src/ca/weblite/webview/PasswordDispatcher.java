@@ -154,6 +154,15 @@ public final class PasswordDispatcher {
     public void setEnabled(boolean e) { enabled = e; }
     public boolean isEnabled() { return enabled; }
 
+    /**
+     * An ephemeral view never offers to save and never fills (Canvas 39 D11),
+     * whatever {@link #setEnabled} says.  Set by the component.
+     */
+    private volatile boolean suppressed;
+
+    public void setSuppressed(boolean s) { suppressed = s; }
+    public boolean isSuppressed() { return suppressed; }
+
     /** Replace the store; {@code null} restores a fresh
      *  {@link NativeCredentialStore}. */
     public void setStore(WebViewCredentialStore s) {
@@ -210,7 +219,7 @@ public final class PasswordDispatcher {
      *  trusted origin source, the username/password are base64url. */
     public void dispatchLoginSubmitted(String frameUrl, String b64User,
                                        String b64Pass) {
-        if (disposed || !enabled) return;
+        if (disposed || !enabled || suppressed) return;
         final String origin = Origins.canonical(frameUrl);
         if (origin == null) return;
         final String user;
@@ -231,7 +240,7 @@ public final class PasswordDispatcher {
     /** On the io worker: drop the submission when it is already stored
      *  unchanged; otherwise marshal the save prompt to the EDT. */
     private void maybePrompt(String origin, String user, String pass) {
-        if (disposed || !enabled) return;
+        if (disposed || !enabled || suppressed) return;
         if (isAlreadyStored(origin, user, pass)) return; // unchanged: no prompt
         SwingUtilities.invokeLater(new Runnable() {
             @Override public void run() { runPrompt(origin, user, pass); }
@@ -259,7 +268,7 @@ public final class PasswordDispatcher {
     /** The page requested autofill; {@code frameUrl} is the native-stamped
      *  trusted origin source. */
     public void dispatchFillRequested(String frameUrl) {
-        if (disposed || !enabled) return;
+        if (disposed || !enabled || suppressed) return;
         final String origin = Origins.canonical(frameUrl);
         if (origin == null) return;
         io.execute(new Runnable() {
@@ -279,7 +288,7 @@ public final class PasswordDispatcher {
     // ---- internals ----------------------------------------------------
 
     private void runPrompt(String origin, String user, String pass) {
-        if (disposed || !enabled) return;
+        if (disposed || !enabled || suppressed) return;
         WebViewSavePasswordEvent ev =
             new WebViewSavePasswordEvent(source, origin, user, pass);
         SavePasswordDisposition d;
@@ -316,7 +325,7 @@ public final class PasswordDispatcher {
     }
 
     private void fillOnEdt(String origin, WebViewCredential cred) {
-        if (disposed || !enabled) return;
+        if (disposed || !enabled || suppressed) return;
         FillPasswordDisposition d;
         try {
             WebViewFillPasswordEvent ev =

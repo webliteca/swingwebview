@@ -3936,13 +3936,69 @@ static void gtk_print_dialog(std::function<GtkWidget *()> get_web,
     });
 }
 
+// Canvas 39 D5: whether every symbol an ephemeral view needs resolved at run
+// time (WebKitGTK >= 2.16).
+static bool gtk_ephemeral_supported() {
+#if WEBKIT_CHECK_VERSION(2, 16, 0)
+    return WK_HAS(webkit_web_view_get_type)
+        && WK_HAS(webkit_web_view_is_ephemeral)
+        && WK_HAS(webkit_web_view_get_website_data_manager)
+        && WK_HAS(webkit_website_data_manager_get_cookie_manager)
+        && WK_HAS(webkit_website_data_manager_clear);
+#else
+    return false;
+#endif
+}
+
+// Canvas 39 D6: the view's own data manager when it is ephemeral, else null
+// (an ordinary view keeps today's context-wide calls exactly).
+static WebKitWebsiteDataManager *gtk_ephemeral_data_manager(GtkWidget *web) {
+#if WEBKIT_CHECK_VERSION(2, 16, 0)
+    if (!web || !gtk_ephemeral_supported()) return nullptr;
+    if (!webkit_web_view_is_ephemeral(WEBKIT_WEB_VIEW(web))) return nullptr;
+    return webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(web));
+#else
+    (void)web;
+    return nullptr;
+#endif
+}
+
+// Canvas 39 D5: a fresh view with its own in-memory data store, on the
+// default context (so custom schemes and the download hook still apply).
+// Null when unsupported -- never an ordinary view in its place (D2).
+static GtkWidget *gtk_new_ephemeral_view() {
+#if WEBKIT_CHECK_VERSION(2, 16, 0)
+    if (!gtk_ephemeral_supported()) return nullptr;
+    return GTK_WIDGET(g_object_new(webkit_web_view_get_type(),
+                                   "is-ephemeral", TRUE, NULL));
+#else
+    return nullptr;
+#endif
+}
+
 // Canvas 22: purge the WebKitGTK HTTP resource cache (memory + disk) for the
 // view's web context.  Clears the resource cache only -- the cookie manager
-// is untouched, so an active login survives.
+// is untouched, so an active login survives.  Canvas 39 D6: an ephemeral
+// view clears its own store's cache, never the shared one.
+static void gtk_clear_view_cache(GtkWidget *web) {
+    if (!web) return;
+#if WEBKIT_CHECK_VERSION(2, 16, 0)
+    if (WebKitWebsiteDataManager *dm = gtk_ephemeral_data_manager(web)) {
+        webkit_website_data_manager_clear(
+            dm,
+            (WebKitWebsiteDataTypes)(WEBKIT_WEBSITE_DATA_MEMORY_CACHE |
+                                     WEBKIT_WEBSITE_DATA_DISK_CACHE),
+            0, nullptr, nullptr, nullptr);
+        return;
+    }
+#endif
+    WebKitWebContext *ctx = webkit_web_view_get_context(WEBKIT_WEB_VIEW(web));
+    if (ctx) webkit_web_context_clear_cache(ctx);
+}
+
 static void gtk_clear_cache(Engine *e) {
     if (!e || !e->web) return;
-    WebKitWebContext *ctx = webkit_web_view_get_context(WEBKIT_WEB_VIEW(e->web));
-    if (ctx) webkit_web_context_clear_cache(ctx);
+    gtk_clear_view_cache(e->web);
 }
 
 struct GtkCookieQuery {
@@ -3983,10 +4039,19 @@ static void gtk_get_cookies(GtkWidget *web, const std::string &url,
         return;
     }
     GtkPump::instance().run_async([web, url, completion] {
-        WebKitWebContext *context = webkit_web_view_get_context(
-            WEBKIT_WEB_VIEW(web));
-        WebKitCookieManager *manager = context
-            ? webkit_web_context_get_cookie_manager(context) : nullptr;
+        WebKitCookieManager *manager = nullptr;
+#if WEBKIT_CHECK_VERSION(2, 16, 0)
+        // Canvas 39 D6: an ephemeral view's cookies are in its own store.
+        if (WebKitWebsiteDataManager *dm = gtk_ephemeral_data_manager(web)) {
+            manager = webkit_website_data_manager_get_cookie_manager(dm);
+        } else
+#endif
+        {
+            WebKitWebContext *context = webkit_web_view_get_context(
+                WEBKIT_WEB_VIEW(web));
+            manager = context
+                ? webkit_web_context_get_cookie_manager(context) : nullptr;
+        }
         if (!manager) {
             complete_cookie_query(completion, "",
                                   "WebKit cookie manager is not available");
@@ -4450,9 +4515,14 @@ static void gtk_off_on_scale_factor(GObject *win, GParamSpec *, gpointer) {
 // so the fresh OffEngine-scoped handlers connected below are the only ones.
 static OffEngine *gtk_off_create_engine(JNIEnv *env,
                                         int width, int height, jint debug,
-                                        GtkWidget *existing_web = nullptr) {
+                                        GtkWidget *existing_web = nullptr,
+                                        int flags = 0) {
     if (width < 1) width = 1;
     if (height < 1) height = 1;
+    // Canvas 39 D2: an ephemeral request that cannot be honoured creates
+    // nothing (Java has already refused; this is belt and braces).
+    const bool ephemeral = !existing_web && (flags & 1) != 0;
+    if (ephemeral && !gtk_ephemeral_supported()) return nullptr;
     auto *e = new OffEngine();
     env->GetJavaVM(&e->jvm);
     e->width = width;
@@ -4484,7 +4554,10 @@ static OffEngine *gtk_off_create_engine(JNIEnv *env,
         // Canvas 31 D2: custom schemes go on the default context before the
         // first view exists (a no-op once done, or when none are registered).
         gtk_install_schemes_once();
-        e->web = existing_web ? existing_web : webkit_web_view_new();
+        // Canvas 39 D5: an ephemeral view gets its own in-memory store.
+        e->web = existing_web ? existing_web
+               : ephemeral    ? gtk_new_ephemeral_view()
+                              : webkit_web_view_new();
         e->manager =
             webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(e->web));
 
@@ -4960,8 +5033,7 @@ static void gtk_off_set_user_agent_resolver(OffEngine *e, JNIEnv *env, jobject r
 // Canvas 22: offscreen counterpart to gtk_clear_cache.
 static void gtk_off_clear_cache(OffEngine *e) {
     if (!e || !e->web) return;
-    WebKitWebContext *ctx = webkit_web_view_get_context(WEBKIT_WEB_VIEW(e->web));
-    if (ctx) webkit_web_context_clear_cache(ctx);
+    gtk_clear_view_cache(e->web);
 }
 
 // ---------------------------------------------------------------------------
@@ -5895,6 +5967,8 @@ struct Engine {
     id manager = nullptr;   // WKUserContentController
     id config = nullptr;
     bool debug = false;
+    // Canvas 39 D8: a fresh non-persistent WKWebsiteDataStore of its own.
+    bool ephemeral = false;
     std::map<std::string, Binding *> bindings;
     JavaVM *jvm = nullptr;
 
@@ -9436,8 +9510,10 @@ static void cocoa_set_click_callback(Engine *e, JNIEnv *env, jobject cb) {
 // can still call dispose() to clean up.  destroyed is set to true only
 // inside cocoa_destroy_engine.
 static Engine *cocoa_create_engine(JNIEnv *env, jobject parentComponent,
-                                   jlong /*display*/, jint debug) {
+                                   jlong /*display*/, jint debug,
+                                   int flags = 0) {
     auto *e = new Engine();
+    e->ephemeral = (flags & 1) != 0;   // Canvas 39 D8
     // Java owns this engine's lifecycle: EmbeddedWebView.dispose() ->
     // webview_embed_destroy -> cocoa_destroy_engine frees it exactly once.
     // A page-initiated window.close() must never free it out from under Java.
@@ -9497,6 +9573,17 @@ static Engine *cocoa_create_engine(JNIEnv *env, jobject parentComponent,
         install_context_menu_swizzle();
 
         e->config = msg(objc_cls("WKWebViewConfiguration"), sel("new"));
+        // Canvas 39 D8: an ephemeral engine gets a fresh non-persistent data
+        // store (a new one per call, so ephemeral views never share), set
+        // before the WKWebView is created from this configuration.  Popups
+        // are made from the configuration WebKit hands the delegate, which
+        // carries this store.  ON-DEVICE VALIDATION REQUIRED (macOS): AC5 on
+        // the adopt path.
+        if (e->ephemeral) {
+            id store = msg(objc_cls("WKWebsiteDataStore"),
+                           sel("nonPersistentDataStore"));
+            msg<void, id>(e->config, sel("setWebsiteDataStore:"), store);
+        }
         // Canvas 30 D13: custom schemes must be on the configuration before
         // the WKWebView is created from it; popups inherit them from it.
         cocoa_install_schemes(e->config);
@@ -11017,6 +11104,7 @@ JNIEXPORT jlong JNICALL Java_ca_weblite_webview_WebViewNative_webview_1embed_1cr
 #endif
 }
 
+
 // NOTE: the popup-adoption JNI bridges (webview_embed_adopt_popup /
 // webview_embed_discard_popup) are defined INSIDE the `extern "C"` block below
 // (next to webview_embed_set_user_agent), not here.  They are newly-added
@@ -11201,6 +11289,8 @@ JNIEXPORT jlong JNICALL Java_ca_weblite_webview_WebViewNative_webview_1offscreen
     return 0;
 #endif
 }
+
+
 
 JNIEXPORT void JNICALL Java_ca_weblite_webview_WebViewNative_webview_1offscreen_1destroy
   (JNIEnv *, jclass, jlong peer) {
@@ -12376,6 +12466,52 @@ JNIEXPORT void JNICALL Java_ca_weblite_webview_WebViewNative_webview_1offscreen_
     embed::gtk_get_cookies(((embed::OffEngine *)peer)->web, value, completion);
 #else
     embed::complete_cookie_query(completion, "", "Offscreen cookie queries are unsupported");
+#endif
+}
+
+// Canvas 39 D3: embed create with flags.  flags 0 is exactly
+// webview_embed_create.  An ephemeral request on Linux heavyweight answers 0
+// (D4): out of scope, never a view on the shared store.
+JNIEXPORT jlong JNICALL Java_ca_weblite_webview_WebViewNative_webview_1embed_1create_1ex
+  (JNIEnv *env, jclass, jobject component, jint debug, jint flags) {
+#ifdef WEBVIEW_GTK
+    if (flags & 1) return 0;
+    embed::Engine *e = embed::gtk_create_engine(env, component, debug);
+    return (jlong)e;
+#elif defined(WEBVIEW_COCOA)
+    embed::Engine *e = embed::cocoa_create_engine(env, component, 0, debug, (int)flags);
+    return (jlong)e;
+#else
+    (void)env; (void)component; (void)debug; (void)flags;
+    return 0;
+#endif
+}
+
+// Canvas 39 D3: offscreen create with flags.  flags & 1 = ephemeral; 0 when
+// that cannot be honoured (never an ordinary view in its place).
+JNIEXPORT jlong JNICALL Java_ca_weblite_webview_WebViewNative_webview_1offscreen_1create_1ex
+  (JNIEnv *env, jclass, jint w, jint h, jint debug, jint flags) {
+#ifdef WEBVIEW_GTK
+    return (jlong)embed::gtk_off_create_engine(env, (int)w, (int)h, debug,
+                                               nullptr, (int)flags);
+#else
+    (void)env; (void)w; (void)h; (void)debug; (void)flags;
+    return 0;
+#endif
+}
+
+// Canvas 39 D4: whether a view of this mode can be ephemeral here.  Linux
+// heavyweight is out of scope and answers false; macOS heavyweight always
+// can; Linux lightweight needs WebKitGTK >= 2.16.
+JNIEXPORT jboolean JNICALL Java_ca_weblite_webview_WebViewNative_webview_1ephemeral_1available
+  (JNIEnv *, jclass, jint heavyweight) {
+#ifdef WEBVIEW_GTK
+    return (!heavyweight && embed::gtk_ephemeral_supported()) ? JNI_TRUE : JNI_FALSE;
+#elif defined(WEBVIEW_COCOA)
+    return heavyweight ? JNI_TRUE : JNI_FALSE;
+#else
+    (void)heavyweight;
+    return JNI_FALSE;
 #endif
 }
 
