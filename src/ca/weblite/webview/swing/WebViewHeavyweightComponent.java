@@ -272,6 +272,7 @@ public class WebViewHeavyweightComponent extends WebViewComponent {
         downloadDispatcher.disposeAll();
         passwordDispatcher.disposeAll();
         failPendingPdf();
+        failPendingSnapshots();   // Canvas 40 D9
         failPendingPrint();   // Canvas 38 D5
         if (embedded != null) {
             EmbeddedWebView e = embedded;
@@ -590,6 +591,25 @@ public class WebViewHeavyweightComponent extends WebViewComponent {
         } else {
             javax.swing.SwingUtilities.invokeLater(install);
         }
+    }
+
+    /** Canvas 40 op 6: the engine draws it; the outcome is relayed into the
+     *  component's request. */
+    @Override
+    protected boolean takeSnapshotOnPeer(final ca.weblite.webview.Snapshots.Request r) {
+        EmbeddedWebView e = embedded;
+        if (e == null) {
+            return false;
+        }
+        e.takeSnapshot().whenComplete((img, t) -> {
+            if (t == null) {
+                r.complete(img);
+            } else {
+                r.fail((t instanceof java.util.concurrent.CompletionException
+                        && t.getCause() != null ? t.getCause() : t).getMessage());
+            }
+        });
+        return true;
     }
 
     @Override

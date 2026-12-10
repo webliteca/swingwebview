@@ -415,6 +415,18 @@ native static void webview_embed_get_cookies(long w, String url,
 // UnsatisfiedLinkError an older native raises.
 native static boolean webview_pdf_available();
 
+// Canvas 40 D3: whether this native can draw a heavyweight view's picture
+// (macOS and Windows).  Snapshots.isAvailable() absorbs the
+// UnsatisfiedLinkError an older native raises.
+native static boolean webview_snapshot_available();
+
+// Canvas 40: a picture of the embedded WebView's visible area, drawn by the
+// engine (never a screen capture): macOS
+// -[WKWebView takeSnapshotWithConfiguration:completionHandler:], Windows
+// ICoreWebView2::CapturePreview.  Calls cb.onSnapshotFinished(png, error)
+// exactly once; never throws via JNI.
+native static void webview_embed_take_snapshot(long w, WebViewSnapshotCallback cb);
+
 // Canvas 39 D4: whether this native can give a view of the given mode
 // (heavyweight != 0) an ephemeral store.  EphemeralData.isAvailable absorbs
 // the UnsatisfiedLinkError an older native raises.

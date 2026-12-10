@@ -370,6 +370,63 @@ static void pdf_finish(PdfJob *job, bool ok, const char *err) {
 static const char *const kPdfNotAttached = "The WebView is not attached yet.";
 
 // ---------------------------------------------------------------------------
+// Canvas 40: a picture-of-the-view request.  One per snapshot; holds a global
+// ref to the Java WebViewSnapshotCallback.  snap_finish upcalls
+// onSnapshotFinished exactly once (D2) with the PNG bytes, or a null array and
+// the reason; then deletes the ref and the job.  Callable from any thread.
+// ---------------------------------------------------------------------------
+struct SnapJob {
+    JavaVM *jvm = nullptr;
+    jobject cb = nullptr;
+    bool done = false;
+};
+
+static SnapJob *snap_new_job(JNIEnv *env, jobject cb) {
+    SnapJob *job = new SnapJob();
+    env->GetJavaVM(&job->jvm);
+    job->cb = cb ? env->NewGlobalRef(cb) : nullptr;
+    return job;
+}
+
+static void snap_finish(SnapJob *job, const unsigned char *png, size_t len,
+                        const char *err) {
+    if (!job || job->done) return;
+    job->done = true;
+    JNIEnv *env = nullptr;
+    bool detach = false;
+    if (job->jvm && job->jvm->GetEnv((void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        job->jvm->AttachCurrentThread((void **)&env, nullptr);
+        detach = true;
+    }
+    if (env && job->cb) {
+        jclass cls = env->GetObjectClass(job->cb);
+        jmethodID m = cls ? env->GetMethodID(cls, "onSnapshotFinished",
+                                             "([BLjava/lang/String;)V")
+                          : nullptr;
+        if (m) {
+            jbyteArray arr = nullptr;
+            jstring jerr = nullptr;
+            if (png && len > 0) {
+                arr = env->NewByteArray((jsize)len);
+                if (arr) env->SetByteArrayRegion(arr, 0, (jsize)len, (const jbyte *)png);
+            }
+            if (!arr) {
+                jerr = env->NewStringUTF(err ? err : "The WebView could not be drawn.");
+            }
+            env->CallVoidMethod(job->cb, m, arr, jerr);
+            if (arr) env->DeleteLocalRef(arr);
+            if (jerr) env->DeleteLocalRef(jerr);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (cls) env->DeleteLocalRef(cls);
+        env->DeleteGlobalRef(job->cb);
+        job->cb = nullptr;
+    }
+    if (detach) job->jvm->DetachCurrentThread();
+    delete job;
+}
+
+// ---------------------------------------------------------------------------
 // Canvas 38: print-dialog request.  One per dialog; holds a global ref to the
 // Java WebViewPrintCallback.  print_finish upcalls onPrintFinished(outcome,
 // error) exactly once (D1) -- outcome is a PrintOutcome ordinal, or -1 with
@@ -10263,6 +10320,77 @@ static void cocoa_print_to_pdf(Engine *e, PdfJob *job, std::string path,
     });
 }
 
+// ---------------------------------------------------------------------------
+// Canvas 40 D5: a picture of the view.  -[WKWebView
+// takeSnapshotWithConfiguration:completionHandler:] (macOS 10.13+) draws it in
+// the web process, so a view clipped out of sight in its window still gives its
+// page.  Never a screen capture (D4).
+// ---------------------------------------------------------------------------
+
+// Answer off AppKit main, as cocoa_pdf_finish_async does.
+static void cocoa_snap_finish_async(SnapJob *job, std::vector<unsigned char> png,
+                                    std::string err) {
+    std::thread([job, png, err]() {
+        snap_finish(job, png.empty() ? nullptr : png.data(), png.size(),
+                    err.empty() ? nullptr : err.c_str());
+    }).detach();
+}
+
+static void cocoa_take_snapshot(Engine *e, SnapJob *job) {
+    cocoa_run_on_main_async([=] {
+        if (!e || e->destroyed.load() || !e->webview) {
+            cocoa_snap_finish_async(job, {}, kPdfNotAttached);
+            return;
+        }
+        id wv = e->webview;
+        if (!msg<BOOL, SEL>(wv, sel("respondsToSelector:"),
+                            sel("takeSnapshotWithConfiguration:completionHandler:"))) {
+            cocoa_snap_finish_async(job, {}, "Snapshots need macOS 10.13 or later.");
+            return;
+        }
+        msg<void, id, void (^)(id, id)>(
+            wv, sel("takeSnapshotWithConfiguration:completionHandler:"), nullptr,
+            ^(id image, id error) {
+                if (!image) {
+                    std::string why = "The WebView could not be drawn.";
+                    if (error) {
+                        id d = msg<id>(error, sel("localizedDescription"));
+                        const char *c = d ? msg<const char *>(d, sel("UTF8String")) : nullptr;
+                        if (c && *c) {
+                            why = std::string("The WebView could not be drawn: ") + c;
+                            if (why.back() != '.') why += ".";
+                        }
+                    }
+                    cocoa_snap_finish_async(job, {}, why);
+                    return;
+                }
+                std::vector<unsigned char> bytes;
+                void *cg = msg<void *, void *, id, id>(
+                    image, sel("CGImageForProposedRect:context:hints:"), nullptr,
+                    nullptr, nullptr);
+                if (cg) {
+                    id rep = msg<id, void *>(msg<id>(objc_cls("NSBitmapImageRep"), sel("alloc")),
+                                             sel("initWithCGImage:"), cg);
+                    if (rep) {
+                        id props = msg<id>(objc_cls("NSDictionary"), sel("dictionary"));
+                        // NSBitmapImageFileTypePNG == 4.
+                        id data = msg<id, unsigned long, id>(
+                            rep, sel("representationUsingType:properties:"), 4UL, props);
+                        if (data) {
+                            const unsigned char *p =
+                                msg<const unsigned char *>(data, sel("bytes"));
+                            unsigned long n = msg<unsigned long>(data, sel("length"));
+                            if (p && n > 0) bytes.assign(p, p + n);
+                        }
+                        msg<void>(rep, sel("release"));
+                    }
+                }
+                cocoa_snap_finish_async(job, bytes,
+                                        bytes.empty() ? "The WebView could not be drawn." : "");
+            });
+    });
+}
+
 // Canvas 38 D2: the macOS print panel for the page, run as a sheet on the
 // view's window, so AppKit main keeps running while the person decides.  The
 // answer goes to Java from its own thread (D7), as Canvas 29's does.
@@ -12646,6 +12774,36 @@ JNIEXPORT void JNICALL Java_ca_weblite_webview_WebViewNative_webview_1offscreen_
     (void)peer; (void)path; (void)w; (void)h; (void)mt; (void)mr; (void)mb;
     (void)ml; (void)bg;
     embed::pdf_finish(job, false, embed::kPdfNotAttached);
+#endif
+}
+
+// A picture of the view — Canvas 40.  Inside this `extern "C"` block (D11).
+// Every path answers the callback exactly once; nothing throws into Java.
+JNIEXPORT jboolean JNICALL Java_ca_weblite_webview_WebViewNative_webview_1snapshot_1available
+  (JNIEnv *, jclass) {
+#if defined(WEBVIEW_COCOA)
+    return JNI_TRUE;
+#else
+    // Linux's supported path, the lightweight component, needs no native (D3, D7).
+    return JNI_FALSE;
+#endif
+}
+
+JNIEXPORT void JNICALL Java_ca_weblite_webview_WebViewNative_webview_1embed_1take_1snapshot
+  (JNIEnv *env, jclass, jlong wv, jobject cb) {
+    embed::SnapJob *job = embed::snap_new_job(env, cb);
+    if (wv == 0) {
+        embed::snap_finish(job, nullptr, 0, embed::kPdfNotAttached);
+        return;
+    }
+#ifdef WEBVIEW_GTK
+    embed::snap_finish(job, nullptr, 0,
+        "Snapshots on Linux need the lightweight WebView component.");
+#elif defined(WEBVIEW_COCOA)
+    embed::cocoa_take_snapshot((embed::Engine *)wv, job);
+#else
+    embed::snap_finish(job, nullptr, 0,
+        "Snapshots are not available in this version of the native library.");
 #endif
 }
 

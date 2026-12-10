@@ -882,6 +882,45 @@ public class EmbeddedWebView {
     }
 
     /**
+     * A picture of this WebView's visible area, drawn by the engine — never a
+     * screen capture, so it asks for no permission and works for a view
+     * clipped out of sight in its window (Canvas 40 D4, D5, D6).  The future
+     * completes with the image, or exceptionally with an
+     * {@link java.io.IOException} naming the reason.  It completes on the
+     * engine UI thread or a helper thread: chain further work with the
+     * {@code …Async} variants.
+     */
+    public CompletableFuture<java.awt.image.BufferedImage> takeSnapshot() {
+        checkAlive();
+        if (!Snapshots.isAvailable()) {
+            return Snapshots.failed(Snapshots.NOT_AVAILABLE);
+        }
+        final Snapshots.Request request = Snapshots.request(
+                new java.util.concurrent.Executor() {
+                    @Override
+                    public void execute(Runnable r) {
+                        r.run();
+                    }
+                });
+        // Anchor the callback until it fires (Canvas 40 D2).
+        final WebViewSnapshotCallback anchored = new WebViewSnapshotCallback() {
+            @Override
+            public void onSnapshotFinished(byte[] png, String error) {
+                heap.remove(this);
+                request.callback.onSnapshotFinished(png, error);
+            }
+        };
+        heap.add(anchored);
+        long p = peer;
+        if (p == 0L) {
+            anchored.onSnapshotFinished(null, Snapshots.CLOSED);
+        } else {
+            WebViewNative.webview_embed_take_snapshot(p, anchored);
+        }
+        return request.future;
+    }
+
+    /**
      * Show the engine's own print dialog for the page this WebView shows
      * (Canvas 38 D2).  The future completes with how the dialog ended, or
      * exceptionally with an {@link java.io.IOException} naming the reason

@@ -654,6 +654,94 @@ public abstract class WebViewComponent extends JComponent {
     }
 
     // ---------------------------------------------------------------------
+    // A picture of what the view shows (Canvas 40).
+    // ---------------------------------------------------------------------
+
+    /** Snapshot requests not yet answered, failed with
+     *  {@link ca.weblite.webview.Snapshots#CLOSED} when the peer goes away
+     *  (Canvas 40 D9).  EDT-confined. */
+    private final List<ca.weblite.webview.Snapshots.Request> pendingSnapshots =
+            new ArrayList<ca.weblite.webview.Snapshots.Request>();
+
+    /**
+     * A picture of this component's visible area, drawn by the engine
+     * (Canvas 40).  Never a screen capture: no permission is asked, and a
+     * view clipped out of sight in a showing window still gives its page
+     * (AC2).  On macOS and Windows the heavyweight engine draws it; on Linux
+     * the lightweight component copies its offscreen engine's pixels.
+     *
+     * <p>The future completes on the Swing event thread with the image —
+     * which may be larger than the component in pixels on a high-density
+     * display (D1) — or exceptionally with an {@link java.io.IOException}
+     * whose message says why not: the component has no size (D8), is not
+     * attached yet or was closed (D9), or this native library, runtime or
+     * component mode cannot take pictures.
+     */
+    public CompletableFuture<java.awt.image.BufferedImage> takeSnapshot() {
+        final ca.weblite.webview.Snapshots.Request request =
+                ca.weblite.webview.Snapshots.request(EDT);
+        if (!snapshotAvailable()) {
+            request.fail(ca.weblite.webview.Snapshots.NOT_AVAILABLE);
+            return request.future;
+        }
+        onEdt(new Runnable() {
+            @Override
+            public void run() {
+                if (request.future.isDone()) {
+                    return;
+                }
+                if (getWidth() < 2 || getHeight() < 2) {
+                    request.fail(ca.weblite.webview.Snapshots.NO_SIZE);
+                    return;
+                }
+                pendingSnapshots.add(request);
+                request.future.whenComplete((img, t) -> pendingSnapshots.remove(request));
+                if (!takeSnapshotOnPeer(request)) {
+                    request.fail(ca.weblite.webview.Snapshots.NOT_ATTACHED);
+                }
+            }
+        });
+        return request.future;
+    }
+
+    /**
+     * Start drawing the live peer's picture, answering {@code r} exactly
+     * once.  Returns {@code false} when no peer is attached.  Called on the
+     * EDT.  The base class has no peer.
+     */
+    protected boolean takeSnapshotOnPeer(ca.weblite.webview.Snapshots.Request r) {
+        return false;
+    }
+
+    /** Whether this component can take pictures.  Defaults to
+     *  {@link ca.weblite.webview.Snapshots#isAvailable()}; the lightweight
+     *  component, which needs no native, and headless test doubles override
+     *  it (Canvas 40 D3). */
+    protected boolean snapshotAvailable() {
+        return ca.weblite.webview.Snapshots.isAvailable();
+    }
+
+    /** Fail every unanswered snapshot with
+     *  {@link ca.weblite.webview.Snapshots#CLOSED}.  Subclasses call this
+     *  before disposing their engine.  EDT-only. */
+    protected void failPendingSnapshots() {
+        for (ca.weblite.webview.Snapshots.Request r
+                : new ArrayList<ca.weblite.webview.Snapshots.Request>(pendingSnapshots)) {
+            r.fail(ca.weblite.webview.Snapshots.CLOSED);
+        }
+    }
+
+    /**
+     * Whether the loaded native library can draw a heavyweight view's
+     * picture (macOS and Windows).  {@code false} against a native built
+     * before the feature, without natives, and on Linux — where the
+     * lightweight component takes pictures whatever this answers.
+     */
+    public static boolean isSnapshotSupported() {
+        return ca.weblite.webview.Snapshots.isAvailable();
+    }
+
+    // ---------------------------------------------------------------------
     // The engine's own print dialog (Canvas 38).
     // ---------------------------------------------------------------------
 

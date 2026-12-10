@@ -280,6 +280,39 @@ public class WebViewLightweightComponent extends WebViewComponent {
         return true;
     }
 
+    /** Canvas 40 D3: the lightweight component needs no native to take a
+     *  picture. */
+    @Override
+    protected boolean snapshotAvailable() {
+        return true;
+    }
+
+    /** Canvas 40 D7: a copy of the offscreen engine's own pixels, as
+     *  {@link #paintComponent} draws them.  EDT. */
+    @Override
+    protected boolean takeSnapshotOnPeer(ca.weblite.webview.Snapshots.Request r) {
+        OffscreenWebView e = engine;
+        if (e == null) {
+            return false;
+        }
+        BufferedImage b = buffer;
+        if (b == null || pixelArray == null) {
+            r.fail(ca.weblite.webview.Snapshots.NO_SIZE);
+            return true;
+        }
+        e.snapshot(pixelArray, b.getWidth(), b.getHeight());
+        BufferedImage copy = new BufferedImage(b.getWidth(), b.getHeight(),
+                BufferedImage.TYPE_INT_ARGB);
+        java.awt.Graphics2D g = copy.createGraphics();
+        try {
+            g.drawImage(b, 0, 0, null);
+        } finally {
+            g.dispose();
+        }
+        r.complete(copy);
+        return true;
+    }
+
     @Override
     protected boolean printToPdfOnPeer(java.io.File out,
                                        ca.weblite.webview.PdfOptions o,
@@ -642,6 +675,7 @@ public class WebViewLightweightComponent extends WebViewComponent {
         downloadDispatcher.disposeAll();
         passwordDispatcher.disposeAll();
         failPendingPdf();
+        failPendingSnapshots();   // Canvas 40 D9
         failPendingPrint();   // Canvas 38 D5
         if (engine != null) {
             OffscreenWebView ow = engine;
@@ -883,6 +917,7 @@ public class WebViewLightweightComponent extends WebViewComponent {
             repaintTimer = null;
         }
         failPendingPdf();
+        failPendingSnapshots();   // Canvas 40 D9
         failPendingPrint();   // Canvas 38 D5
         if (engine != null) {
             OffscreenWebView ow = engine;
