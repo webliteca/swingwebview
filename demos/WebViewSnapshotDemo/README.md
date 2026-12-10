@@ -38,6 +38,9 @@ that was never shown (which must fail), and exits 0 only when both pictures are 
       "Snapshots are not available in this version of the native library."
 - [ ] **AC7**: macOS 10.12 fails with "Snapshots need macOS 10.13 or later."
 
-Verified on Linux (WebKitGTK 2.52, Xvfb, lightweight): AC1, AC2 and AC4 in
-automatic mode. macOS and Windows (heavyweight) still need a run on those
-platforms.
+Verified in automatic mode, AC1, AC2 and AC4:
+- Linux (WebKitGTK 2.52, Xvfb, lightweight): both pictures 400 × 300, red.
+- macOS (Apple Silicon, Retina, heavyweight, JDK 8): both pictures 800 × 600,
+  red — the 1 × 1 clipped view included.
+
+Windows (heavyweight) still needs a run.
