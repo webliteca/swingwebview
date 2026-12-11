@@ -42,5 +42,5 @@ Verified in automatic mode, AC1, AC2 and AC4:
 - Linux (WebKitGTK 2.52, Xvfb, lightweight): both pictures 400 × 300, red.
 - macOS (Apple Silicon, Retina, heavyweight, JDK 8): both pictures 800 × 600,
   red — the 1 × 1 clipped view included.
-
-Windows (heavyweight) still needs a run.
+- Windows (heavyweight, WebView2, Visual Studio 2022, JDK 8): both pictures
+  400 × 300, red — the 1 × 1 clipped view included.
