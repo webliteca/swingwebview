@@ -1044,6 +1044,120 @@ private:
     PdfJob *m_job;
 };
 
+// ---------------------------------------------------------------------------
+// Canvas 40: a picture-of-the-view request.  One per snapshot; holds a global
+// ref to the Java WebViewSnapshotCallback.  snap_finish upcalls
+// onSnapshotFinished exactly once (D2) with the PNG bytes, or a null array and
+// the reason; then deletes the ref and the job.  Callable from any thread.
+// ---------------------------------------------------------------------------
+struct SnapJob {
+    JavaVM *jvm = nullptr;
+    jobject cb = nullptr;
+    bool done = false;
+};
+
+static SnapJob *snap_new_job(JNIEnv *env, jobject cb) {
+    SnapJob *job = new SnapJob();
+    env->GetJavaVM(&job->jvm);
+    job->cb = cb ? env->NewGlobalRef(cb) : nullptr;
+    return job;
+}
+
+static void snap_finish(SnapJob *job, const unsigned char *png, size_t len,
+                        const char *err) {
+    if (!job || job->done) return;
+    job->done = true;
+    JNIEnv *env = nullptr;
+    bool detach = false;
+    if (job->jvm && job->jvm->GetEnv((void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        job->jvm->AttachCurrentThread((void **)&env, nullptr);
+        detach = true;
+    }
+    if (env && job->cb) {
+        jclass cls = env->GetObjectClass(job->cb);
+        jmethodID m = cls ? env->GetMethodID(cls, "onSnapshotFinished",
+                                             "([BLjava/lang/String;)V")
+                          : nullptr;
+        if (m) {
+            jbyteArray arr = nullptr;
+            jstring jerr = nullptr;
+            if (png && len > 0) {
+                arr = env->NewByteArray((jsize)len);
+                if (arr) env->SetByteArrayRegion(arr, 0, (jsize)len, (const jbyte *)png);
+            }
+            if (!arr) {
+                jerr = env->NewStringUTF(err ? err : "The WebView could not be drawn.");
+            }
+            env->CallVoidMethod(job->cb, m, arr, jerr);
+            if (arr) env->DeleteLocalRef(arr);
+            if (jerr) env->DeleteLocalRef(jerr);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (cls) env->DeleteLocalRef(cls);
+        env->DeleteGlobalRef(job->cb);
+        job->cb = nullptr;
+    }
+    if (detach) job->jvm->DetachCurrentThread();
+    delete job;
+}
+
+static void snap_finish_hr(SnapJob *job, HRESULT hr) {
+    char buf[96];
+    snprintf(buf, sizeof(buf),
+             "The WebView could not be drawn (HRESULT 0x%08lX).",
+             (unsigned long)hr);
+    snap_finish(job, nullptr, 0, buf);
+}
+
+// Canvas 40 D6: completed-handler for ICoreWebView2::CapturePreview.  Holds
+// the job and the stream the PNG was written into.
+class CapturePreviewHandler : public CallbackBase<
+    ICoreWebView2CapturePreviewCompletedHandler> {
+public:
+    CapturePreviewHandler(SnapJob *job, IStream *stream)
+        : m_job(job), m_stream(stream) {
+        if (m_stream) m_stream->AddRef();
+    }
+    // Take the job back when CapturePreview fails synchronously and will
+    // never invoke this handler.
+    SnapJob *take() {
+        SnapJob *job = m_job;
+        m_job = nullptr;
+        return job;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode) override {
+        SnapJob *job = take();
+        if (!job) return S_OK;
+        if (FAILED(errorCode)) {
+            snap_finish_hr(job, errorCode);
+            return S_OK;
+        }
+        std::vector<unsigned char> bytes;
+        HGLOBAL mem = nullptr;
+        STATSTG st = {};
+        if (m_stream && SUCCEEDED(GetHGlobalFromStream(m_stream, &mem)) && mem &&
+            SUCCEEDED(m_stream->Stat(&st, STATFLAG_NONAME)) &&
+            st.cbSize.QuadPart > 0) {
+            const void *p = GlobalLock(mem);
+            if (p) {
+                const unsigned char *b = static_cast<const unsigned char *>(p);
+                bytes.assign(b, b + (size_t)st.cbSize.QuadPart);
+                GlobalUnlock(mem);
+            }
+        }
+        snap_finish(job, bytes.empty() ? nullptr : bytes.data(), bytes.size(),
+                    "The WebView could not be drawn.");
+        return S_OK;
+    }
+protected:
+    ~CapturePreviewHandler() override {
+        if (m_stream) m_stream->Release();
+    }
+private:
+    SnapJob *m_job;
+    IStream *m_stream;
+};
+
 // Forward declarations.
 static void engine_on_message(Engine *e, LPCWSTR msg);
 static std::wstring utf8_to_wide(const char *s);
@@ -6020,6 +6134,49 @@ JNIEXPORT void JNICALL Java_ca_weblite_webview_WebViewNative_webview_1offscreen_
    jdouble, jdouble, jboolean, jobject cb) {
     embed_win::pdf_finish(embed_win::pdf_new_job(env, cb), false,
                           embed_win::kPdfNotAttached);
+}
+
+// A picture of the view — Canvas 40 D6.  ICoreWebView2::CapturePreview draws
+// the view into a PNG stream; never a screen capture (D4).  Every path answers
+// exactly once; nothing throws into Java.
+JNIEXPORT jboolean JNICALL Java_ca_weblite_webview_WebViewNative_webview_1snapshot_1available
+  (JNIEnv *, jclass) {
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL Java_ca_weblite_webview_WebViewNative_webview_1embed_1take_1snapshot
+  (JNIEnv *env, jclass, jlong wv, jobject cb) {
+    embed_win::SnapJob *job = embed_win::snap_new_job(env, cb);
+    auto *e = (Engine *)wv;
+    if (!e) {
+        embed_win::snap_finish(job, nullptr, 0, embed_win::kPdfNotAttached);
+        return;
+    }
+    bool posted = embed_win::dispatch_to_thread(e, [=] {
+        if (!e->webview) {
+            embed_win::snap_finish(job, nullptr, 0, embed_win::kPdfNotAttached);
+            return;
+        }
+        IStream *stream = nullptr;
+        HRESULT hr = CreateStreamOnHGlobal(nullptr, TRUE, &stream);
+        if (FAILED(hr) || !stream) {
+            embed_win::snap_finish_hr(job, FAILED(hr) ? hr : E_FAIL);
+            return;
+        }
+        auto *handler = new embed_win::CapturePreviewHandler(job, stream);
+        hr = e->webview->CapturePreview(
+            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream, handler);
+        if (FAILED(hr)) {
+            // The handler will not be invoked; answer here.
+            embed_win::snap_finish_hr(handler->take(), hr);
+        }
+        handler->Release();
+        stream->Release();
+    });
+    if (!posted) {
+        // The engine thread is gone: the lambda will never run.
+        embed_win::snap_finish(job, nullptr, 0, embed_win::kPdfNotAttached);
+    }
 }
 
 // The engine's own print dialog — Canvas 38 D2.  ShowPrintUI opens Edge's

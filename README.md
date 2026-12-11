@@ -928,6 +928,34 @@ wv.printToPdf(new File("report-a4.pdf"), PdfOptions.a4().withMargins(0.5));
   heavyweight component refuses with "PDF printing on Linux needs the
   lightweight WebView component."
 
+## Take a picture of a view
+
+Get an image of what a component shows, drawn by the engine itself:
+
+```java
+wv.takeSnapshot()
+  .thenAccept(img -> ImageIO.write(img, "png", new File("page.png")))   // on the EDT
+  .exceptionally(t -> { System.err.println(t.getMessage()); return null; });
+```
+
+* **Never a screen capture.** No permission is asked, other windows covering
+  this one do not show up, and a view clipped out of sight inside a showing
+  window still gives its page.
+* **The visible area.** The picture is the view's viewport, not the whole
+  scrollable page. On a high-density display it can be larger than the
+  component in pixels.
+* **Asynchronous, completes on the EDT**, or fails with an `IOException`
+  saying why: the component has no size, is not attached yet, or was closed
+  first, or this native library or OS cannot draw it.
+* **Platform coverage.** macOS (heavyweight, 10.13+) through
+  `-[WKWebView takeSnapshotWithConfiguration:completionHandler:]`; Windows
+  (heavyweight) through WebView2's `CapturePreview`; Linux (lightweight) from
+  the component's own offscreen pixels. On Linux the heavyweight component
+  refuses with "Snapshots on Linux need the lightweight WebView component."
+  `WebViewComponent.isSnapshotSupported()` says whether the native library can
+  draw a heavyweight view (false on Linux, where no native is needed). See
+  [`demos/WebViewSnapshotDemo/`](demos/WebViewSnapshotDemo/README.md).
+
 ## Print with the native dialog
 
 Show the platform's own print dialog for the page — preview of every page,
@@ -1332,6 +1360,9 @@ Additional demos:
 * `demos/WebViewPdfDemo/` — exercises `printToPdf`: a two-page report
   with a full-bleed cover printed as Letter and as A4 with margins, and a
   print into a missing folder (`run-*-pdf-demo`).
+* `demos/WebViewSnapshotDemo/` — exercises `takeSnapshot`: pictures of a
+  shown view and of a view clipped to 1 × 1, checked for the page's colour
+  (`run-*-snapshot-demo`).
 * `demos/WebViewPrintDemo/` — exercises `print()` and `window.print()`: a
   four-page document, the outcome of the dialog, and a handler that denies the
   page's own print requests (`run-*-print-demo`).
